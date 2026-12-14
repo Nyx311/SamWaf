@@ -261,6 +261,94 @@ func (waf *WafEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// 黑名单IP快速通道：在解析请求体之前拦截，跳过请求体解析降低CPU负载
+		if hostTarget.Host.GUARD_STATUS == 1 && hostTarget.Host.LogOnlyMode != 1 {
+			earlyNetSrcIp := utils.GetSourceClientIP(r.RemoteAddr)
+			checkIp := model.GetClientIPByMode(hostTarget.Host.IPMode, earlyNetSrcIp, clientIP)
+			globalHostSafe := waf.rt().HostTarget[global.GWAF_GLOBAL_HOST_NAME]
+
+			isIPAllowed := false
+			for i := 0; i < len(hostTarget.IPWhiteLists); i++ {
+				if utils.CheckIPInCIDR(checkIp, hostTarget.IPWhiteLists[i].Ip) {
+					isIPAllowed = true
+					break
+				}
+			}
+			if !isIPAllowed && globalHostSafe != nil && globalHostSafe.Host.GUARD_STATUS == 1 {
+				for i := 0; i < len(globalHostSafe.IPWhiteLists); i++ {
+					if utils.CheckIPInCIDR(checkIp, globalHostSafe.IPWhiteLists[i].Ip) {
+						isIPAllowed = true
+						break
+					}
+				}
+			}
+			if !isIPAllowed {
+				var denyTitle, denyContent string
+				for i := 0; i < len(hostTarget.IPBlockLists); i++ {
+					if utils.CheckIPInCIDR(checkIp, hostTarget.IPBlockLists[i].Ip) {
+						denyTitle, denyContent = "IP黑名单", "您的访问被阻止了IP限制"
+						break
+					}
+				}
+				if denyTitle == "" {
+					if globalHostSafe != nil && globalHostSafe.Host.GUARD_STATUS == 1 {
+						for i := 0; i < len(globalHostSafe.IPBlockLists); i++ {
+							if utils.CheckIPInCIDR(checkIp, globalHostSafe.IPBlockLists[i].Ip) {
+								denyTitle, denyContent = "【全局】IP黑名单", "您的访问被阻止了IP限制"
+								break
+							}
+						}
+					}
+				}
+
+				if denyTitle != "" {
+					datetimeNow := time.Now()
+					hostStr := r.Host
+					if r.TLS != nil {
+						hostStr = "https://" + hostStr
+					} else {
+						hostStr = "http://" + hostStr
+					}
+					currentDay, _ := strconv.Atoi(datetimeNow.Format("20060102"))
+					region := utils.GetCountry(clientIP)
+					country, province, city := "未知", "", ""
+					if len(region) > 0 && region[0] != "" {
+						country = region[0]
+					}
+					if len(region) > 2 {
+						province = region[2]
+					}
+					if len(region) > 3 {
+						city = region[3]
+					}
+					weblogbean := innerbean.WebLog{
+						HOST:          hostStr,
+						URL:           r.RequestURI,
+						COUNTRY:       country,
+						PROVINCE:      province,
+						CITY:          city,
+						SRC_IP:        clientIP,
+						SRC_PORT:      clientPort,
+						CREATE_TIME:   datetimeNow.Format("2006-01-02 15:04:05"),
+						UNIX_ADD_TIME: datetimeNow.UnixNano() / 1e6,
+						REQ_UUID:      uuid.GenUUID(),
+						USER_CODE:     global.GWAF_USER_CODE,
+						HOST_CODE:     hostCode,
+						TenantId:      global.GWAF_TENANT_ID,
+						Day:           currentDay,
+						NetSrcIp:      earlyNetSrcIp,
+						WebLogVersion: global.GWEBLOG_VERSION,
+						BODY:          "黑名单IP拦截-未解析请求体",
+					}
+					decrementMonitor(hostCode)
+					// 安全获取全局主机引用，防止空指针
+					globalHost := waf.rt().HostTarget[global.GWAF_GLOBAL_HOST_NAME]
+					EchoErrorInfo(w, r, &weblogbean, denyTitle, denyContent, hostTarget, globalHost, true, "ip_blocked")
+					return
+				}
+			}
+		}
+
 		// 静态站点服务检查
 		staticSiteConfig := InitDefaultStaticSiteConfig()
 		err := json.Unmarshal([]byte(hostTarget.Host.StaticSiteJSON), &staticSiteConfig)
@@ -482,6 +570,11 @@ func (waf *WafEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			// URL block list must override whitelist bypass rules.
+			if handleBlock(waf.CheckDenyURL) {
+				return
+			}
+
 			// 检测白名单开始
 			detectionWhiteResult := detection.Result{JumpGuardResult: false}
 			checkFunctions := []func(*http.Request, *innerbean.WebLog, url.Values, *wafenginmodel.HostSafe, *wafenginmodel.HostSafe) detection.Result{
@@ -527,9 +620,6 @@ func (waf *WafEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 
 				if handleBlock(waf.CheckDenyIP) {
-					return
-				}
-				if handleBlock(waf.CheckDenyURL) {
 					return
 				}
 
@@ -604,8 +694,8 @@ func (waf *WafEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 				}
-				//检测OWASP（全局开关或站点级 owaspset 启用时才进入）
-				if (global.GCONFIG_RECORD_ENABLE_OWASP == 1 || hostDefense.DEFENSE_OWASP_SET == 1) && !ruleSkip("OWASP") {
+				//检测OWASP（全局开关与站点级 owaspset 均开启时才进入，可被放行规则跳过）
+				if global.GCONFIG_RECORD_ENABLE_OWASP == 1 && hostDefense.DEFENSE_OWASP_SET == 1 && !ruleSkip("OWASP") {
 					var releaseBody func()
 					defer func() {
 						if releaseBody != nil {
