@@ -2,8 +2,13 @@ version: '3.8'
 
 services:
   samwaf-instance:
-    image: samwaf/samwaf
-    container_name: samwaf-instance
+    image: samwaf:cus-1.4-beta2
+    container_name: samwaf
+    user: "0:0"
+    privileged: true
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
     ports:
       - "26666:26666"
       - "80:80"
@@ -13,26 +18,4 @@ services:
       - ./data:/app/data
       - ./logs:/app/logs
       - ./ssl:/app/ssl
-
-    # “防火墙IP封禁”功能需要操作 iptables 的权限
-    cap_add:
-      - NET_ADMIN
-    # 若要让防火墙封禁对宿主机流量真正生效，需共享宿主网络命名空间：
-    # 取消下面一行的注释，并同时注释掉上面的 ports 与 networks 配置
-    # network_mode: host
-    networks:
-      - samwafnet
     restart: always
-
-  nginx:
-    image: nginx:latest
-    container_name: nginx
-    ports:
-      - "8080:80"
-    networks:
-      - samwafnet
-    restart: always
-
-networks:
-  samwafnet:
-    external: false
