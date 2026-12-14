@@ -22,6 +22,9 @@ func (waf *WafEngine) CheckDenyURL(r *http.Request, weblogbean *innerbean.WebLog
 		Title:           "",
 		Content:         "",
 	}
+	if hostTarget == nil || weblogbean == nil {
+		return result
+	}
 
 	// 将请求URL转为小写，用于不区分大小写的比较
 	lowerURL := strings.ToLower(weblogbean.URL)
