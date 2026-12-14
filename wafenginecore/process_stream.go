@@ -114,11 +114,9 @@ func (sp *StreamProcessor) processStreamData() []byte {
 	lines := strings.Split(data, "\n")
 	var processedLines []string
 
-	// 处理除最后一行外的所有完整行(最后一行可能不完整)
+	// 处理除最后一行外的所有完整行（最后一行可能不完整）
 	for i := 0; i < len(lines)-1; i++ {
-		line := lines[i]
-		processedLine := sp.processLine(line)
-		processedLines = append(processedLines, processedLine)
+		processedLines = append(processedLines, sp.processLine(lines[i]))
 	}
 
 	// 保留最后一行未完整的数据
@@ -132,35 +130,44 @@ func (sp *StreamProcessor) processStreamData() []byte {
 	if len(processedLines) > 0 {
 		result += "\n"
 	}
-
 	return []byte(result)
 }
 
 // 处理单行数据
 func (sp *StreamProcessor) processLine(line string) string {
-	// 检查是否是SSE数据行
+	// data: 行：提取内容做隐私保护+敏感词处理
 	if strings.HasPrefix(line, "data:") {
-		// 提取事件数据
-		eventData := strings.TrimPrefix(line, "data:")
-		trimmed := strings.TrimSpace(eventData)
+		// SSE规范：data:后如果有单个空格则剥离，否则保留
+		eventData := line[5:]
+		if len(eventData) > 0 && eventData[0] == ' ' {
+			eventData = eventData[1:]
+		}
 
-		// 进行隐私保护处理
-		processedData := sp.processPrivacyProtection(trimmed)
-
-		// 进行敏感词检测和替换
+		processedData := sp.processPrivacyProtection(eventData)
 		processedData = sp.processSensitiveWords(processedData)
 
-		// 脱敏/敏感词都没改动内容时原样返回：重新拼 "data: " 会吃掉行尾的 、
-		// 以及 SSE 里有意义的多余前导空格，未开启相关功能的站点不该被改一个字节。
-		if processedData == trimmed {
+		// 未发生脱敏或替换时逐字节透传，保留 CRLF 和 data: 后有意义的空格。
+		if processedData == eventData {
 			return line
 		}
 
 		return "data: " + processedData
 	}
 
-	// 对于非数据行，也进行基本的敏感词检测
-	return sp.processSensitiveWords(line)
+	// event: / id: / retry: 行原样透传，不修改协议字段
+	if strings.HasPrefix(line, "event:") ||
+		strings.HasPrefix(line, "id:") ||
+		strings.HasPrefix(line, "retry:") {
+		return line
+	}
+
+	// SSE注释行（以:开头）原样透传
+	if strings.HasPrefix(line, ":") {
+		return line
+	}
+
+	// 其他未知行原样透传
+	return line
 }
 
 // 隐私保护处理
@@ -252,8 +259,8 @@ func (sp *StreamProcessor) processSensitiveWords(data string) string {
 		if len(detectedWords) > 0 {
 			if hasDenyAction {
 				sp.logSensitiveDetection(detectedWords, "deny", data)
-				// 对于拒绝动作，返回屏蔽信息
-				return "data: [敏感内容已屏蔽]\n"
+				// deny动作返回纯文本屏蔽信息，让processLine负责重组SSE格式
+				return "[敏感内容已屏蔽]"
 			} else {
 				sp.logSensitiveDetection(detectedWords, "replace", data)
 			}
@@ -268,16 +275,15 @@ func (sp *StreamProcessor) processSensitiveWords(data string) string {
 // 记录敏感词检测日志
 func (sp *StreamProcessor) logSensitiveDetection(words []string, action string, data string) {
 	datetimeNow := time.Now()
-	sp.wafContext.Weblog.REQ_UUID = uuid.GenUUID()
-	sp.wafContext.Weblog.RISK_LEVEL = 1
-	sp.wafContext.Weblog.GUEST_IDENTIFICATION = "触发敏感词"
-	sp.wafContext.Weblog.RULE = "敏感词检测：" + strings.Join(words, ",")
-	sp.wafContext.Weblog.CREATE_TIME = datetimeNow.Format("2006-01-02 15:04:05")
-	sp.wafContext.Weblog.UNIX_ADD_TIME = datetimeNow.UnixNano() / 1e6
-	sp.wafContext.Weblog.RES_BODY = data
+	logEntry := *sp.wafContext.Weblog // 先拷贝，避免修改原始Weblog
+	logEntry.REQ_UUID = uuid.GenUUID()
+	logEntry.RISK_LEVEL = 1
+	logEntry.GUEST_IDENTIFICATION = "触发敏感词"
+	logEntry.RULE = "敏感词检测：" + strings.Join(words, ",")
+	logEntry.CREATE_TIME = datetimeNow.Format("2006-01-02 15:04:05")
+	logEntry.UNIX_ADD_TIME = datetimeNow.UnixNano() / 1e6
+	logEntry.RES_BODY = data
 
-	// 可以选择立即记录日志或者累积后统一记录
-	logEntry := *sp.wafContext.Weblog
 	if action == "deny" {
 		logEntry.ACTION = "阻止"
 	} else {
