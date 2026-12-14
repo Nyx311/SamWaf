@@ -26,6 +26,9 @@ func (waf *WafEngine) CheckDenyIP(r *http.Request, weblogbean *innerbean.WebLog,
 		Content:         "",
 	}
 	// 根据当前 host 的 IP 模式选择使用的 IP
+	if hostTarget == nil || weblogbean == nil {
+		return result
+	}
 	clientIp := model.GetClientIPByMode(hostTarget.Host.IPMode, weblogbean.NetSrcIp, weblogbean.SRC_IP)
 	parsedIp := net.ParseIP(clientIp)
 

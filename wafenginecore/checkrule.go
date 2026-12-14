@@ -254,6 +254,9 @@ func (waf *WafEngine) CheckRule(r *http.Request, weblogbean *innerbean.WebLog, f
 		Title:           "",
 		Content:         "",
 	}
+	if hostTarget == nil || weblogbean == nil {
+		return result
+	}
 
 	//规则判断 （局部）
 	localResult := ruleMatchResult{}

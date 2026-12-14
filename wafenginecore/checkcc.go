@@ -23,6 +23,9 @@ func (waf *WafEngine) CheckCC(r *http.Request, weblogbean *innerbean.WebLog, for
 		Title:           "",
 		Content:         "",
 	}
+	if hostTarget == nil || weblogbean == nil {
+		return result
+	}
 	globalHostSafe := waf.rt().HostTarget[global.GWAF_GLOBAL_HOST_NAME]
 
 	// 紧急模式排在所有 CC 规则之前：它是站点级总闸，「先挑战再说」，
