@@ -1273,10 +1273,9 @@ func (waf *WafEngine) modifyResponse() func(*http.Response) error {
 			//记录静态日志
 			isStaticAssist := utils.IsStaticAssist(resp, respContentType)
 
-			// 检查是否为流式内容
+			// 检查是否为流式内容（仅匹配SSE，不匹配NDJSON）
 			contentType := strings.ToLower(resp.Header.Get("Content-Type"))
-			isStreamContent := strings.Contains(contentType, "text/event-stream") ||
-				strings.Contains(contentType, "application/stream+json")
+			isStreamContent := strings.Contains(contentType, "text/event-stream")
 
 			compressCfg := model.ParseResponseCompressConfig(waf.rt().HostTarget[host].Host.ResponseCompressJSON)
 
@@ -1285,7 +1284,28 @@ func (waf *WafEngine) modifyResponse() func(*http.Response) error {
 
 				// 如果是流式内容，使用流式处理器
 				if isStreamContent {
-					// 创建流式处理器包装原始响应体
+					// 防护关闭时不创建StreamProcessor，SSE流直接透传
+					if waf.rt().HostTarget[host].Host.GUARD_STATUS != 1 {
+						weblogfrist.ACTION = "放行"
+						weblogfrist.STATUS = resp.Status
+						weblogfrist.STATUS_CODE = resp.StatusCode
+						weblogfrist.TASK_FLAG = 1
+
+						weblogfrist.ResHeader = joinHeader(resp.Header)
+
+						datetimeNow := time.Now()
+						weblogfrist.TimeSpent = datetimeNow.UnixNano()/1e6 - weblogfrist.UNIX_ADD_TIME
+						weblogfrist.BackendCheckCost = datetimeNow.UnixNano()/1e6 - backendCheckStart
+
+						if shouldRecordWebLog(weblogfrist, waf.rt().HostTarget[host]) {
+							truncateWebLogBodyForQueue(weblogfrist)
+							global.GQEQUE_LOG_DB.Enqueue(weblogfrist)
+						}
+
+						return nil
+					}
+
+					// 防护开启，创建流式处理器包装原始响应体
 					resp.Body = waf.createStreamProcessor(resp.Body, wafHttpContext, host)
 
 					// 对于流式内容，跳过后续的常规处理逻辑
