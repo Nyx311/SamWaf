@@ -503,6 +503,8 @@ func (m *wafSystenService) run() {
 	if !global.GWAF_RUNTIME_IS_TAKEOVER {
 		globalobj.GWAF_RUNTIME_OBJ_TUNNEL_ENGINE.StartTunnel()
 		globalobj.GWAF_RUNTIME_OBJ_APP_ENGINE.StartApps()
+		//加载网站IP黑名单数据到隧道引擎
+		globalobj.GWAF_RUNTIME_OBJ_TUNNEL_ENGINE.LoadAllIPBlockLists()
 	} else {
 		zlog.Info("[Worker] takeover 模式：暂不启动隧道/应用，等待旧 Worker 退出后由 Supervisor 的 ACTIVATE 接管")
 	}
@@ -675,6 +677,10 @@ func (m *wafSystenService) run() {
 						h.IPBlockGroupCodes = ipBlockGroupCodes
 					})
 					zlog.Debug("远程配置", zap.Any("IPBlockLists", msg))
+					//通知隧道引擎同步更新IP黑名单数据
+					if globalobj.GWAF_RUNTIME_OBJ_TUNNEL_ENGINE != nil {
+						globalobj.GWAF_RUNTIME_OBJ_TUNNEL_ENGINE.UpdateIPBlockLists(msg.HostCode, ipBlockLists)
+					}
 					break
 				case enums.ChanTypeBlockURL:
 					urlBlockLists := msg.Content.([]model.URLBlockList)
@@ -1391,6 +1397,7 @@ func activateSingletons() {
 		zlog.Info("[Worker] 接管独占单例：启动隧道 / 应用 / 任务调度")
 		if globalobj.GWAF_RUNTIME_OBJ_TUNNEL_ENGINE != nil {
 			globalobj.GWAF_RUNTIME_OBJ_TUNNEL_ENGINE.StartTunnel()
+			globalobj.GWAF_RUNTIME_OBJ_TUNNEL_ENGINE.LoadAllIPBlockLists()
 		}
 		if globalobj.GWAF_RUNTIME_OBJ_APP_ENGINE != nil {
 			globalobj.GWAF_RUNTIME_OBJ_APP_ENGINE.StartApps()

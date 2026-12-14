@@ -5,6 +5,7 @@ import (
 	"SamWaf/global"
 	"SamWaf/iplocation"
 	"SamWaf/model"
+	"SamWaf/utils"
 	"net"
 	"net/netip"
 	"strings"
@@ -19,6 +20,7 @@ const (
 	denyPolicyUnavailable     tunnelAccessDenial = "准入配置尚未就绪"
 	denyInvalidPeer           tunnelAccessDenial = "客户端 IP 无效"
 	denyFixedList             tunnelAccessDenial = "来源 IP 命中固定禁止名单"
+	denySiteIPBlocklist       tunnelAccessDenial = "来源 IP 命中网站防护黑名单"
 	denyWhitelistMiss         tunnelAccessDenial = "来源 IP 未命中固定允许名单或有效动态白名单"
 	denyInvalidSchedule       tunnelAccessDenial = "访问时段配置无效"
 	denyOutsideSchedule       tunnelAccessDenial = "当前时间不在允许访问时段内"
@@ -141,7 +143,28 @@ func (waf *WafTunnelEngine) checkTunnelAccess(clientIP, tunnelID string) tunnelA
 	if policy == nil {
 		return denyPolicyUnavailable
 	}
+	if reason := waf.isBlockedBySiteIPBlockLists(clientIP); reason != "" {
+		return reason
+	}
 	return policy.denial(clientIP, time.Now(), tunnelRegion)
+}
+
+func (waf *WafTunnelEngine) isBlockedBySiteIPBlockLists(clientIP string) tunnelAccessDenial {
+	if waf == nil || waf.GlobalIPBlockLists == nil {
+		return ""
+	}
+	ip := tunnelPeerIP(clientIP)
+	if !ip.IsValid() {
+		return ""
+	}
+	peerIP := ip.String()
+	allBlockLists := waf.GlobalIPBlockLists.GetAllBlockLists()
+	for i := 0; i < len(allBlockLists); i++ {
+		if utils.CheckIPInCIDR(peerIP, allBlockLists[i].Ip) {
+			return denySiteIPBlocklist
+		}
+	}
+	return ""
 }
 
 func (p *tunnelAccessPolicy) denial(clientIP string, now time.Time, lookupRegion func(string) iplocation.RegionResult) tunnelAccessDenial {
